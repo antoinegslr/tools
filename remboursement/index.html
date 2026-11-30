@@ -39,6 +39,7 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
 .ligne-res .val{font-variant-numeric:tabular-nums;font-weight:600}
 .verdict{margin-top:16px;padding:16px;border-radius:10px;background:var(--accent-fond);border:1px solid var(--accent-bord);font-size:1.15rem;font-weight:700;text-align:center}
 .verdict.quittes{background:var(--ok-fond);border-color:var(--ok-bord);color:var(--ok)}
+.montant-final{display:block;font-size:2.2rem;line-height:1.2;margin-top:4px}
 .actions-ticket{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
 .bouton-ticket{font:inherit;padding:9px 14px;border:1px solid var(--accent);border-radius:8px;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
 .bouton-ticket:hover{background:#4338ca}
@@ -323,11 +324,13 @@ function construireTicket(r, nomA, nomB, salaireA, salaireB, depensesDetail, dat
   }
   const res = appliquerRegulation(r, regulation);
   if (res.debiteur === 'B') {
-    lignes.push(pointille(nomB + ' doit à ' + nomA, fmt.format(res.montant), true));
+    lignes.push({ t: nomB + ' doit à ' + nomA, bold: true, align: 'center' });
+    lignes.push({ t: fmt.format(res.montant), bold: true, size: 28, align: 'center' });
   } else if (res.debiteur === 'A') {
-    lignes.push(pointille(nomA + ' doit à ' + nomB, fmt.format(res.montant), true));
+    lignes.push({ t: nomA + ' doit à ' + nomB, bold: true, align: 'center' });
+    lignes.push({ t: fmt.format(res.montant), bold: true, size: 28, align: 'center' });
   } else {
-    lignes.push({ t: 'Vous êtes quittes : personne ne doit rien.', bold: true, align: 'center' });
+    lignes.push({ t: 'Vous êtes quittes : personne ne doit rien.', bold: true, align: 'center', size: 15 });
   }
   lignes.push(sep('-'));
   lignes.push({ t: 'Merci et bon remboursement ! :-)', size: 13, align: 'center' });
@@ -620,10 +623,14 @@ if (typeof document !== 'undefined') {
 
     const verdict = document.getElementById('verdict');
     verdict.classList.remove('quittes');
-    if (res.debiteur === 'B') {
-      verdict.textContent = nomB + ' te doit ' + fmt.format(res.montant);
-    } else if (res.debiteur === 'A') {
-      verdict.textContent = 'Tu dois ' + fmt.format(res.montant) + ' à ' + nomB;
+    verdict.textContent = '';
+    if (res.debiteur === 'B' || res.debiteur === 'A') {
+      const ligneHaut = document.createElement('span');
+      ligneHaut.textContent = res.debiteur === 'B' ? nomB + ' te doit' : 'Tu dois à ' + nomB;
+      const gros = document.createElement('span');
+      gros.className = 'montant-final';
+      gros.textContent = fmt.format(res.montant);
+      verdict.append(ligneHaut, gros);
     } else if (r.total > 0 || regulation.montant > 0) {
       verdict.textContent = 'Vous êtes quittes : personne ne doit rien.';
       verdict.classList.add('quittes');
