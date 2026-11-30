@@ -99,9 +99,27 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
     <button type="button" id="reinitialiser" class="reinitialiser">Réinitialiser</button>
   </section>
 
+  <section class="carte">
+    <h2>3. Régulation (solde d'avant)</h2>
+    <div class="ligne">
+      <div class="champ">
+        <label for="regulationDirection">Régulation en cours</label>
+        <select id="regulationDirection">
+          <option value="rien">Rien, on part de zéro</option>
+          <option value="A_vers_B">—</option>
+          <option value="B_vers_A">—</option>
+        </select>
+      </div>
+      <div class="champ">
+        <label for="regulationMontant">Montant (€)</label>
+        <input id="regulationMontant" type="number" min="0" step="0.01" placeholder="0,00">
+      </div>
+    </div>
+  </section>
+
   <div class="avec-sankey">
     <section class="carte" aria-live="polite">
-      <h2>3. Résultat</h2>
+      <h2>4. Résultat</h2>
       <div id="detail"></div>
       <div id="verdict" class="verdict">Ajoute des dépenses pour voir qui doit rembourser qui.</div>
       <div class="actions-ticket">
@@ -111,7 +129,7 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
     </section>
 
     <section class="carte carte-sankey">
-      <h2>4. Flux (qui paie quoi)</h2>
+      <h2>5. Flux (qui paie quoi)</h2>
       <div id="sankey"></div>
     </section>
   </div>
@@ -138,6 +156,20 @@ function calculerRemboursement(salaireA, salaireB, depenses) {
   };
 }
 
+function appliquerRegulation(r, regulation) {
+  let d = 0;
+  if (regulation && regulation.montant > 0) {
+    if (regulation.direction === 'B_vers_A') d = regulation.montant;
+    else if (regulation.direction === 'A_vers_B') d = -regulation.montant;
+  }
+  const net = Math.round((r.soldeA + d) * 100) / 100;
+  return {
+    net: net,
+    debiteur: net > 0 ? 'B' : (net < 0 ? 'A' : null),
+    montant: Math.abs(net)
+  };
+}
+
 function normaliserSauvegarde(brut) {
   let e;
   try { e = JSON.parse(brut); } catch (err) { return null; }
@@ -150,12 +182,18 @@ function normaliserSauvegarde(brut) {
         montant: Math.max(0, Number(d && d.montant) || 0)
       })).slice(0, 200)
     : [];
+  const reg = (e.regulation && typeof e.regulation === 'object') ? e.regulation : {};
+  const directions = { rien: true, A_vers_B: true, B_vers_A: true };
   return {
     nomA: nom(e.nomA) || 'Toi',
     nomB: nom(e.nomB) || 'Ta copine',
     salaireA: Math.max(0, Number(e.salaireA) || 0),
     salaireB: Math.max(0, Number(e.salaireB) || 0),
-    depenses: depenses
+    depenses: depenses,
+    regulation: {
+      direction: directions[reg.direction] ? reg.direction : 'rien',
+      montant: Math.max(0, Number(reg.montant) || 0)
+    }
   };
 }
 
@@ -238,7 +276,7 @@ function sankeySvg(r, nomA, nomB, fmt) {
   return svg;
 }
 
-function construireTicket(r, nomA, nomB, salaireA, salaireB, depensesDetail, dateStr) {
+function construireTicket(r, nomA, nomB, salaireA, salaireB, depensesDetail, dateStr, regulation) {
   const fmt = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
   const fmtPct = new Intl.NumberFormat('fr-FR', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const L = 44;
@@ -277,10 +315,17 @@ function construireTicket(r, nomA, nomB, salaireA, salaireB, depensesDetail, dat
   lignes.push(pointille(nomB + ' a payé', fmt.format(r.payeB)));
   lignes.push(sep('-'));
   lignes.push({ t: 'RÉCAP : QUI DOIT QUOI À QUI', bold: true });
-  if (r.debiteur === 'B') {
-    lignes.push(pointille(nomB + ' doit à ' + nomA, fmt.format(r.montant), true));
-  } else if (r.debiteur === 'A') {
-    lignes.push(pointille(nomA + ' doit à ' + nomB, fmt.format(r.montant), true));
+  if (regulation && regulation.montant > 0 && regulation.direction !== 'rien') {
+    const signe = regulation.direction === 'B_vers_A' ? '+ ' : '- ';
+    const qui = regulation.direction === 'B_vers_A' ? nomB + ' → ' + nomA : nomA + ' → ' + nomB;
+    lignes.push(pointille('Solde précédent', signe + fmt.format(regulation.montant)));
+    lignes.push({ t: qui, size: 11, align: 'center' });
+  }
+  const res = appliquerRegulation(r, regulation);
+  if (res.debiteur === 'B') {
+    lignes.push(pointille(nomB + ' doit à ' + nomA, fmt.format(res.montant), true));
+  } else if (res.debiteur === 'A') {
+    lignes.push(pointille(nomA + ' doit à ' + nomB, fmt.format(res.montant), true));
   } else {
     lignes.push({ t: 'Vous êtes quittes : personne ne doit rien.', bold: true, align: 'center' });
   }
@@ -317,35 +362,70 @@ function graine(seed) {
 }
 
 function pdfDepuisLignes(lignes) {
-  const PW = 595, PH = 842, M = 40;
+  const PW = 595, PH = 842;
+  const paperW = 300;
+  const paperX0 = (PW - paperW) / 2;
+  const contentX = paperX0 + 16;
+  const contentW = paperW - 32;
+  const topPad = 34, botPad = 46;
+  const baseScale = 10 / 16;
+
   const pages = [];
   let ops = [];
-  let y = PH - M - 10;
+  let y = 0;
+
+  function nouvellePage() {
+    ops.push('0.93 0.94 0.96 rg 0 0 ' + PW + ' ' + PH + ' re f');
+    ops.push('0.76 0.77 0.81 rg ' + (paperX0 + 3) + ' ' + (botPad - 4) + ' ' + paperW + ' ' + (PH - topPad - botPad + 8) + ' re f');
+    let path = '1 1 1 rg M ' + paperX0 + ' ' + (PH - topPad) + ' L ' + (paperX0 + paperW) + ' ' + (PH - topPad) + ' L ' + (paperX0 + paperW) + ' ' + (botPad + 6);
+    const step = 8;
+    for (let x = paperX0 + paperW; x > paperX0 + step / 2; x -= step) {
+      path += ' L ' + (x - step / 2) + ' ' + botPad + ' L ' + Math.max(paperX0, x - step) + ' ' + (botPad + 6);
+    }
+    path += ' Z f';
+    ops.push(path);
+    ops.push('0.07 0.07 0.07 rg');
+    y = PH - topPad - 14;
+  }
+  nouvellePage();
+
   const next = graine(lignes.seed || 42);
   lignes.forEach(l => {
+    const size = Math.max(7, (l.size || 16) * baseScale);
+    const lh = Math.round(size * 1.5) + 2;
+    const need = l.barcode ? 46 : lh;
+    if (y - need < botPad + 10) { pages.push(ops); ops = []; nouvellePage(); }
     if (l.barcode) {
-      if (y - 50 < M) { pages.push(ops); ops = []; y = PH - M - 10; }
-      const bw = PW - 2 * M;
+      ops.push('0 0 0 rg');
       let x = 0;
       while (x < 1) {
         const w = 0.004 + (next() % 3) * 0.004;
-        if (next() % 5 < 2) ops.push((M + x * bw).toFixed(2) + ' ' + (y - 34).toFixed(2) + ' ' + (w * bw).toFixed(2) + ' 34 re f');
+        if (next() % 5 < 2) ops.push((contentX + x * contentW).toFixed(2) + ' ' + (y - 34).toFixed(2) + ' ' + (w * contentW).toFixed(2) + ' 34 re f');
         x += w + 0.004 + (next() % 2) * 0.004;
       }
-      y -= 50;
+      ops.push('0.07 0.07 0.07 rg');
+      y -= 46;
       return;
     }
-    const size = l.size || 13;
-    const lh = Math.round(size * 1.5);
-    if (y - lh < M) { pages.push(ops); ops = []; y = PH - M - 10; }
+    if (l.t && /^[=\-]{10,}$/.test(l.t)) {
+      const yy = y - Math.round(size * 0.5);
+      if (l.t[0] === '=') {
+        ops.push('0.45 0.45 0.45 RG 0.9 w ' + contentX + ' ' + (yy - 2) + ' m ' + (contentX + contentW) + ' ' + (yy - 2) + ' l S');
+        ops.push('0.45 0.45 0.45 RG 0.9 w ' + contentX + ' ' + (yy + 1) + ' m ' + (contentX + contentW) + ' ' + (yy + 1) + ' l S');
+      } else {
+        ops.push('0.45 0.45 0.45 RG [2 2] 0 d 0.7 w ' + contentX + ' ' + yy + ' m ' + (contentX + contentW) + ' ' + yy + ' l S [] 0 d');
+      }
+      y -= lh;
+      return;
+    }
     const font = l.bold ? '/F2' : '/F1';
     const enc = versOctetsWinAnsi(l.t);
     const w = enc.length * size * 0.6;
-    let x = M;
-    if (l.align === 'center') x = M + (PW - 2 * M - w) / 2;
-    else if (l.align === 'right') x = PW - M - w;
+    let x = contentX;
+    if (l.align === 'center') x = contentX + (contentW - w) / 2;
+    else if (l.align === 'right') x = contentX + contentW - w;
     const esc = l.t.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
-    ops.push('BT ' + font + ' ' + size + ' Tf ' + x.toFixed(2) + ' ' + y.toFixed(2) + ' Td (' + esc + ') Tj ET');
+    ops.push('BT ' + font + ' ' + size.toFixed(1) + ' Tf ' + x.toFixed(2) + ' ' + y.toFixed(2) + ' Td (' + esc + ') Tj ET');
     y -= lh;
   });
   pages.push(ops);
@@ -404,7 +484,8 @@ if (typeof document !== 'undefined') {
         nomB: etatCourant.nomB,
         salaireA: etatCourant.salaireA,
         salaireB: etatCourant.salaireB,
-        depenses: etatCourant.depensesDetail
+        depenses: etatCourant.depensesDetail,
+        regulation: etatCourant.regulation
       }));
     } catch (err) {}
   }
@@ -421,6 +502,8 @@ if (typeof document !== 'undefined') {
     document.getElementById('nomB').value = sauvegarde.nomB;
     document.getElementById('salaireA').value = sauvegarde.salaireA > 0 ? sauvegarde.salaireA : '';
     document.getElementById('salaireB').value = sauvegarde.salaireB > 0 ? sauvegarde.salaireB : '';
+    document.getElementById('regulationDirection').value = sauvegarde.regulation.direction;
+    document.getElementById('regulationMontant').value = sauvegarde.regulation.montant > 0 ? sauvegarde.regulation.montant : '';
     const liste = document.getElementById('liste-depenses');
     liste.innerHTML = '';
     const rows = sauvegarde.depenses.length ? sauvegarde.depenses : [null];
@@ -484,6 +567,14 @@ if (typeof document !== 'undefined') {
     const salaireA = Math.max(0, Number(document.getElementById('salaireA').value) || 0);
     const salaireB = Math.max(0, Number(document.getElementById('salaireB').value) || 0);
 
+    const selectReg = document.getElementById('regulationDirection');
+    selectReg.options[1].textContent = nomA + ' doit à ' + nomB;
+    selectReg.options[2].textContent = nomB + ' doit à ' + nomA;
+    const regulation = {
+      direction: selectReg.value,
+      montant: Math.max(0, Number(document.getElementById('regulationMontant').value) || 0)
+    };
+
     const depenses = [];
     const depensesDetail = [];
     document.querySelectorAll('#liste-depenses .depense').forEach(ligne => {
@@ -496,7 +587,15 @@ if (typeof document !== 'undefined') {
     });
 
     const r = calculerRemboursement(salaireA, salaireB, depenses);
-    etatCourant = { r: r, nomA: nomA, nomB: nomB, salaireA: salaireA, salaireB: salaireB, depensesDetail: depensesDetail };
+    const res = appliquerRegulation(r, regulation);
+    etatCourant = { r: r, res: res, nomA: nomA, nomB: nomB, salaireA: salaireA, salaireB: salaireB, depensesDetail: depensesDetail, regulation: regulation };
+
+    let soldeTxt = '—';
+    if (regulation.direction === 'B_vers_A' && regulation.montant > 0) {
+      soldeTxt = '+ ' + fmt.format(regulation.montant) + ' (' + nomB + ' doit à ' + nomA + ')';
+    } else if (regulation.direction === 'A_vers_B' && regulation.montant > 0) {
+      soldeTxt = '- ' + fmt.format(regulation.montant) + ' (' + nomA + ' doit à ' + nomB + ')';
+    }
 
     const detail = document.getElementById('detail');
     detail.innerHTML = '';
@@ -505,7 +604,8 @@ if (typeof document !== 'undefined') {
       [nomA + ' doit payer', fmt.format(r.partA)],
       [nomB + ' doit payer', fmt.format(r.partB)],
       [nomA + ' a payé', fmt.format(r.payeA)],
-      [nomB + ' a payé', fmt.format(r.payeB)]
+      [nomB + ' a payé', fmt.format(r.payeB)],
+      ['Solde précédent (régulation)', soldeTxt]
     ].forEach(paire => {
       const div = document.createElement('div');
       div.className = 'ligne-res';
@@ -520,11 +620,11 @@ if (typeof document !== 'undefined') {
 
     const verdict = document.getElementById('verdict');
     verdict.classList.remove('quittes');
-    if (r.debiteur === 'B') {
-      verdict.textContent = nomB + ' te doit ' + fmt.format(r.montant);
-    } else if (r.debiteur === 'A') {
-      verdict.textContent = 'Tu dois ' + fmt.format(r.montant) + ' à ' + nomB;
-    } else if (r.total > 0) {
+    if (res.debiteur === 'B') {
+      verdict.textContent = nomB + ' te doit ' + fmt.format(res.montant);
+    } else if (res.debiteur === 'A') {
+      verdict.textContent = 'Tu dois ' + fmt.format(res.montant) + ' à ' + nomB;
+    } else if (r.total > 0 || regulation.montant > 0) {
       verdict.textContent = 'Vous êtes quittes : personne ne doit rien.';
       verdict.classList.add('quittes');
     } else {
@@ -538,7 +638,7 @@ if (typeof document !== 'undefined') {
   function lignesTicketCourant() {
     const e = etatCourant;
     const dateStr = new Date().toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
-    return construireTicket(e.r, e.nomA, e.nomB, e.salaireA, e.salaireB, e.depensesDetail.filter(d => d.montant > 0), dateStr);
+    return construireTicket(e.r, e.nomA, e.nomB, e.salaireA, e.salaireB, e.depensesDetail.filter(d => d.montant > 0), dateStr, e.regulation);
   }
 
   function telecharger(blob, nom) {
@@ -555,52 +655,93 @@ if (typeof document !== 'undefined') {
     const dpr = 2;
     const base = 16;
     const L = 44;
-    const padX = 16, padTop = 20, padBot = 24;
+    const margin = 22;
+    const padX = 16, padTop = 22, padBot = 30;
     const probe = document.createElement('canvas').getContext('2d');
     probe.font = base + 'px "Courier New", monospace';
     const charW = probe.measureText('0').width;
     const innerW = L * charW;
-    const W = Math.ceil(innerW + padX * 2);
+    const W = Math.ceil(innerW + padX * 2 + margin * 2);
 
-    let H = padTop + padBot;
+    let contentH = padTop + padBot;
     const metas = lignes.map(l => {
       const size = l.size || base;
-      const lh = Math.round(size * 1.5);
-      H += lh + (l.barcode ? 44 : 0);
+      const lh = Math.round(size * 1.5) + 2;
+      contentH += l.barcode ? 46 : lh;
       return { l: l, size: size, lh: lh };
     });
+    const H = Math.ceil(contentH + margin * 2);
 
     const canvas = document.createElement('canvas');
     canvas.width = W * dpr;
     canvas.height = H * dpr;
     const ctx = canvas.getContext('2d');
     ctx.scale(dpr, dpr);
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = '#e9ebef';
     ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.fillRect(margin + 3, margin + 4, W - margin * 2, H - margin * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(margin, margin, W - margin * 2, H - margin * 2);
 
-    let y = padTop;
+    let y = margin + padTop;
     const next = graine(lignes.seed || 42);
     metas.forEach(m => {
-      if (m.l.barcode) {
+      const l = m.l;
+      if (l.barcode) {
         ctx.fillStyle = '#111111';
         let x = 0;
         while (x < 1) {
           const w = 0.004 + (next() % 3) * 0.004;
-          if (next() % 5 < 2) ctx.fillRect(padX + x * innerW, y + 4, Math.max(1, w * innerW), 34);
+          if (next() % 5 < 2) ctx.fillRect(margin + padX + x * innerW, y, Math.max(1, w * innerW), 34);
           x += w + 0.004 + (next() % 2) * 0.004;
         }
-        y += 44;
+        y += 46;
         return;
       }
-      ctx.font = (m.l.bold ? 'bold ' : '') + m.size + 'px "Courier New", monospace';
+      if (l.t && /^[=\-]{10,}$/.test(l.t)) {
+        const yy = y + m.lh / 2;
+        ctx.strokeStyle = '#9ca3af';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (l.t[0] === '=') {
+          ctx.moveTo(margin + padX, yy - 2);
+          ctx.lineTo(W - margin - padX, yy - 2);
+          ctx.moveTo(margin + padX, yy + 1);
+          ctx.lineTo(W - margin - padX, yy + 1);
+        } else {
+          ctx.setLineDash([3, 3]);
+          ctx.moveTo(margin + padX, yy);
+          ctx.lineTo(W - margin - padX, yy);
+          ctx.setLineDash([]);
+        }
+        ctx.stroke();
+        y += m.lh;
+        return;
+      }
+      ctx.font = (l.bold ? 'bold ' : '') + m.size + 'px "Courier New", monospace';
       ctx.fillStyle = '#111111';
-      const tw = ctx.measureText(m.l.t).width;
-      let x = padX;
-      if (m.l.align === 'center') x = padX + (innerW - tw) / 2;
-      else if (m.l.align === 'right') x = padX + innerW - tw;
-      ctx.fillText(m.l.t, x, y + m.size);
+      const tw = ctx.measureText(l.t).width;
+      let x = margin + padX;
+      if (l.align === 'center') x = margin + padX + (innerW - tw) / 2;
+      else if (l.align === 'right') x = margin + padX + innerW - tw;
+      ctx.fillText(l.t, x, y + m.size);
       y += m.lh;
     });
+
+    ctx.globalCompositeOperation = 'destination-out';
+    const step = 12, depth = 7;
+    ctx.beginPath();
+    for (let x = margin; x < W - margin; x += step) {
+      ctx.moveTo(x, margin);
+      ctx.lineTo(x + step / 2, margin + depth);
+      ctx.lineTo(x + step, margin);
+      ctx.moveTo(x, H - margin);
+      ctx.lineTo(x + step / 2, H - margin - depth);
+      ctx.lineTo(x + step, H - margin);
+    }
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
     return canvas;
   }
 
@@ -620,6 +761,8 @@ if (typeof document !== 'undefined') {
     document.getElementById('nomB').value = 'Ta copine';
     document.getElementById('salaireA').value = '';
     document.getElementById('salaireB').value = '';
+    document.getElementById('regulationDirection').value = 'rien';
+    document.getElementById('regulationMontant').value = '';
     const liste = document.getElementById('liste-depenses');
     liste.innerHTML = '';
     liste.appendChild(creerLigneDepense());
@@ -639,6 +782,7 @@ if (typeof document !== 'undefined') {
   });
 
   document.querySelector('main').addEventListener('input', mettreAJour);
+  document.querySelector('main').addEventListener('change', mettreAJour);
 
   restaurerEtat();
   if (document.querySelectorAll('#liste-depenses .depense').length === 0) {
@@ -650,6 +794,7 @@ if (typeof document !== 'undefined') {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     calculerRemboursement: calculerRemboursement,
+    appliquerRegulation: appliquerRegulation,
     sankeySvg: sankeySvg,
     construireTicket: construireTicket,
     pdfDepuisLignes: pdfDepuisLignes,
