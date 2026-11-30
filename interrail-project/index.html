@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interrail Planner</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-row">
+    <h1>Interrail Planner</h1>
+
+    <div class="settings">
+      <label class="field">
+        <span>Voyage</span>
+        <input type="text" id="trip-name" placeholder="Mon Interrail">
+      </label>
+
+      <label class="field">
+        <span>Ville de résidence (étape 1)</span>
+        <input type="text" id="home-city" list="city-names" placeholder="Ex. Paris">
+      </label>
+
+      <label class="field">
+        <span>Départ le</span>
+        <input type="date" id="start-date">
+      </label>
+
+      <label class="field">
+        <span>Pass Interrail</span>
+        <select id="pass-select"></select>
+      </label>
+
+      <label class="field field-price">
+        <span>Prix du pass (€)</span>
+        <input type="number" id="pass-price" min="0" step="1">
+      </label>
+
+      <label class="field">
+        <span>Pays de résidence</span>
+        <select id="home-country"></select>
+      </label>
+    </div>
+
+    <div id="countdown" class="countdown" title="Jours de pass restants selon l'itinéraire prévu"></div>
+  </div>
+  <p class="price-note">Prix indicatifs (adulte, 2<sup>e</sup> classe) — modifiables.</p>
+</header>
+
+<main class="layout">
+
+  <!-- Colonne gauche : ajout + liste des villes -->
+  <section class="col-left">
+
+    <form id="add-city" class="add-city" autocomplete="off">
+      <h2>Ajouter une ville</h2>
+      <div class="add-grid">
+        <label class="span2">
+          <span>Ville</span>
+          <input type="text" id="new-name" list="city-names" placeholder="Ex. Budapest" required>
+        </label>
+        <datalist id="city-names"></datalist>
+
+        <label>
+          <span>Jours sur place</span>
+          <input type="number" id="new-days" min="0" step="1" value="2">
+        </label>
+
+        <label>
+          <span>Hébergement (€/nuit)</span>
+          <input type="number" id="new-lodging" min="0" step="1" placeholder="40">
+        </label>
+
+        <label>
+          <span>Repas (€/jour)</span>
+          <input type="number" id="new-food" min="0" step="1" placeholder="25">
+        </label>
+
+        <label>
+          <span>Trajet pour y aller</span>
+          <select id="new-mode">
+            <option value="pass">Avec le pass</option>
+            <option value="off">Hors pass</option>
+          </select>
+        </label>
+
+        <label class="off-only" hidden>
+          <span>Prix du trajet (€)</span>
+          <input type="number" id="new-price" min="0" step="0.01" placeholder="39.90">
+        </label>
+
+        <label>
+          <span>Jours de trajet</span>
+          <input type="number" id="new-travel-days" min="1" max="5" step="1" value="1">
+        </label>
+
+        <label>
+          <span>Frais de réservation (€)</span>
+          <input type="number" id="new-res-price" min="0" step="0.01" placeholder="11">
+        </label>
+
+        <label class="checkbox">
+          <input type="checkbox" id="new-night">
+          <span>Train de nuit (règle 19 h)</span>
+        </label>
+
+        <label class="checkbox">
+          <input type="checkbox" id="new-home-country">
+          <span>Trajet dans mon pays de résidence (2 j max)</span>
+        </label>
+
+        <label class="checkbox">
+          <input type="checkbox" id="new-reservation">
+          <span>Réservation obligatoire (TGV, Italie, nuit…)</span>
+        </label>
+      </div>
+      <button type="submit" id="add-btn" class="btn btn-primary">Ajouter</button>
+      <p id="add-msg" class="add-msg" hidden></p>
+    </form>
+
+    <div class="list-head">
+      <h2>Itinéraire <small id="city-count"></small></h2>
+      <div class="list-actions">
+        <button type="button" id="btn-export" class="btn btn-small">Exporter</button>
+        <label class="btn btn-small btn-file">Importer<input type="file" id="btn-import" accept=".json"></label>
+        <button type="button" id="btn-reset" class="btn btn-small btn-danger">Réinitialiser</button>
+      </div>
+    </div>
+
+    <ol id="city-list" class="city-list"></ol>
+  </section>
+
+  <!-- Colonne droite : carte, calendrier, résumé -->
+  <section class="col-right">
+
+    <div id="map" class="map"></div>
+    <p id="map-msg" class="map-msg" hidden></p>
+
+    <div class="panel">
+      <h2>Déroulé du voyage</h2>
+      <div id="timeline"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Calendrier</h2>
+      <div id="calendar"></div>
+      <div class="legend">
+        <span class="legend-item"><i class="sw sw-pass"></i> Trajet avec le pass</span>
+        <span class="legend-item"><i class="sw sw-off"></i> Trajet hors pass</span>
+        <span class="legend-item"><i class="sw sw-stay"></i> Séjour en ville</span>
+        <span class="legend-item"><i class="sw sw-empty"></i> Hors itinéraire</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Résumé</h2>
+      <div id="summary"></div>
+    </div>
+
+  </section>
+</main>
+
+<script src="cities.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
