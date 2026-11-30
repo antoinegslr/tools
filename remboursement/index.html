@@ -37,12 +37,14 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
 .ligne-res .val{font-variant-numeric:tabular-nums;font-weight:600}
 .verdict{margin-top:16px;padding:16px;border-radius:10px;background:var(--accent-fond);border:1px solid var(--accent-bord);font-size:1.15rem;font-weight:700;text-align:center}
 .verdict.quittes{background:var(--ok-fond);border-color:var(--ok-bord);color:var(--ok)}
+.actions-ticket{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.bouton-ticket{font:inherit;padding:9px 14px;border:1px solid var(--accent);border-radius:8px;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
+.bouton-ticket:hover{background:#4338ca}
 .avec-sankey{display:flex;flex-direction:column;gap:20px}
 .avec-sankey .carte{margin-bottom:0}
 .carte-sankey svg{width:100%;height:auto;display:block}
 .carte-sankey svg text{font-family:inherit}
 .etiquette{font-size:12px;fill:#374151}
-.etiquette-dette{font-size:12.5px;font-weight:700;fill:#b45309}
 .sankey-vide{color:var(--doux);margin:0}
 @media (max-width:560px){
   .entete-depenses{display:none}
@@ -99,10 +101,14 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
       <h2>3. Résultat</h2>
       <div id="detail"></div>
       <div id="verdict" class="verdict">Ajoute des dépenses pour voir qui doit rembourser qui.</div>
+      <div class="actions-ticket">
+        <button type="button" id="btn-png" class="bouton-ticket">🧾 Télécharger le ticket (PNG)</button>
+        <button type="button" id="btn-pdf" class="bouton-ticket">🧾 Télécharger le ticket (PDF)</button>
+      </div>
     </section>
 
     <section class="carte carte-sankey">
-      <h2>4. Flux (qui paie quoi, qui doit quoi)</h2>
+      <h2>4. Flux (qui paie quoi)</h2>
       <div id="sankey"></div>
     </section>
   </div>
@@ -135,11 +141,10 @@ function sankeySvg(r, nomA, nomB, fmt) {
   if (!(total > 0)) {
     return '<p class="sankey-vide">Ajoute des dépenses pour voir les flux.</p>';
   }
-  const dette = r.montant > 0;
-  const top = dette ? 42 : 14;
+  const top = 14;
   const scale = maxH / total;
   const x = [120, 300, 478];
-  const C = { A: '#4f46e5', B: '#e11d48', pot: '#64748b', pA: '#a5b4fc', pB: '#fda4af', dette: '#f59e0b' };
+  const C = { A: '#4f46e5', B: '#e11d48', pot: '#64748b', pA: '#a5b4fc', pB: '#fda4af' };
 
   function ech(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -190,36 +195,10 @@ function sankeySvg(r, nomA, nomB, fmt) {
       ' C' + (l.x1 - dx) + ' ' + (l.y1 + l.w1) + ' ' + (l.x0 + dx) + ' ' + (l.y0 + l.w0) + ' ' + l.x0 + ' ' + (l.y0 + l.w0) + ' Z';
   }
 
-  let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Diagramme de flux : qui paie quoi et qui doit quoi a qui">';
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Diagramme de flux : qui paie quoi et quelle est la part de chacun">';
   liens.forEach(l => {
     svg += '<path d="' + ruban(l) + '" fill="' + l.couleur + '" fill-opacity="0.4"><title>' + l.texte + '</title></path>';
   });
-
-  if (dette) {
-    const autre = r.debiteur === 'A' ? 'B' : 'A';
-    const deb = col0.find(n => n.id === r.debiteur) || col2.find(n => n.id === r.debiteur + '2');
-    const cred = col0.find(n => n.id === autre);
-    const nomDeb = r.debiteur === 'A' ? nomA : nomB;
-    const nomCred = autre === 'A' ? nomA : nomB;
-    const w = r.montant * scale;
-    const arcY = 10;
-    let sx, sy;
-    if (deb) {
-      sx = (col0.indexOf(deb) !== -1 ? x[0] : x[2]) + nodeW / 2;
-      sy = deb.y;
-    } else {
-      sx = x[1] + nodeW / 2;
-      sy = pot.y;
-    }
-    const tx = x[0] + nodeW / 2;
-    const ty = cred ? cred.y : pot.y;
-    svg += '<path d="M' + (sx - w / 2) + ' ' + sy +
-      ' C' + (sx - w / 2) + ' ' + arcY + ' ' + (tx + w / 2) + ' ' + arcY + ' ' + (tx + w / 2) + ' ' + ty +
-      ' L' + (tx - w / 2) + ' ' + ty +
-      ' C' + (tx - w / 2) + ' ' + arcY + ' ' + (sx + w / 2) + ' ' + arcY + ' ' + (sx + w / 2) + ' ' + sy +
-      ' Z" fill="' + C.dette + '" fill-opacity="0.55"><title>' + ech(nomDeb) + ' doit ' + fmt.format(r.montant) + ' a ' + ech(nomCred) + '</title></path>';
-    svg += '<text x="' + ((sx + tx) / 2) + '" y="' + (top - 12) + '" text-anchor="middle" class="etiquette-dette">' + ech(nomDeb) + ' → ' + ech(nomCred) + ' : ' + fmt.format(r.montant) + '</text>';
-  }
 
   col0.forEach(n => {
     svg += '<rect x="' + x[0] + '" y="' + n.y + '" width="' + nodeW + '" height="' + n.h + '" rx="3" fill="' + n.couleur + '"><title>' + ech(n.nom) + ' a payé ' + fmt.format(n.val) + '</title></rect>';
@@ -235,8 +214,163 @@ function sankeySvg(r, nomA, nomB, fmt) {
   return svg;
 }
 
+function construireTicket(r, nomA, nomB, salaireA, salaireB, depensesDetail, dateStr) {
+  const fmt = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
+  const fmtPct = new Intl.NumberFormat('fr-FR', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const L = 44;
+  const totalSalaires = salaireA + salaireB;
+  const pct = v => fmtPct.format(totalSalaires > 0 ? v / totalSalaires : 0.5);
+  const sep = c => ({ t: c.repeat(L), align: 'center', size: 12 });
+  function pointille(g, d, bold) {
+    if (g.length + d.length + 4 > L) g = g.slice(0, Math.max(1, L - d.length - 4));
+    const points = '.'.repeat(Math.max(2, L - g.length - d.length - 2));
+    return { t: g + ' ' + points + ' ' + d, bold: !!bold };
+  }
+  const lignes = [];
+  lignes.push({ t: '='.repeat(L), align: 'center', size: 12 });
+  lignes.push({ t: 'TICKET DE CAISSE', bold: true, size: 20, align: 'center' });
+  lignes.push({ t: 'dépenses communes', size: 13, align: 'center' });
+  lignes.push({ t: 'généré le ' + dateStr, size: 11, align: 'center' });
+  lignes.push(sep('-'));
+  lignes.push({ t: "ENTRÉES D'ARGENT (salaires)", bold: true });
+  lignes.push(pointille(nomA + ' (salaire)', fmt.format(salaireA) + ' (' + pct(salaireA) + ')'));
+  lignes.push(pointille(nomB + ' (salaire)', fmt.format(salaireB) + ' (' + pct(salaireB) + ')'));
+  lignes.push(sep('-'));
+  lignes.push({ t: 'DÉPENSES', bold: true });
+  depensesDetail.forEach(d => {
+    const nom = d.payeur === 'A' ? nomA : nomB;
+    lignes.push(pointille((d.desc || 'Dépense') + ' (' + nom + ')', fmt.format(d.montant)));
+  });
+  lignes.push(sep('-'));
+  lignes.push(pointille('Total des dépenses', fmt.format(r.total), true));
+  lignes.push(sep('-'));
+  lignes.push({ t: 'CE QUE CHACUN DEVRAIT PAYER', bold: true });
+  lignes.push(pointille(nomA, fmt.format(r.partA) + ' (' + pct(salaireA) + ')'));
+  lignes.push(pointille(nomB, fmt.format(r.partB) + ' (' + pct(salaireB) + ')'));
+  lignes.push(sep('-'));
+  lignes.push({ t: 'DÉJÀ RÉGLÉ', bold: true });
+  lignes.push(pointille(nomA + ' a payé', fmt.format(r.payeA)));
+  lignes.push(pointille(nomB + ' a payé', fmt.format(r.payeB)));
+  lignes.push(sep('-'));
+  lignes.push({ t: 'RÉCAP : QUI DOIT QUOI À QUI', bold: true });
+  if (r.debiteur === 'B') {
+    lignes.push(pointille(nomB + ' doit à ' + nomA, fmt.format(r.montant), true));
+  } else if (r.debiteur === 'A') {
+    lignes.push(pointille(nomA + ' doit à ' + nomB, fmt.format(r.montant), true));
+  } else {
+    lignes.push({ t: 'Vous êtes quittes : personne ne doit rien.', bold: true, align: 'center' });
+  }
+  lignes.push(sep('-'));
+  lignes.push({ t: 'Merci et bon remboursement ! :-)', size: 13, align: 'center' });
+  lignes.push({ barcode: true });
+  lignes.push({ t: '='.repeat(L), align: 'center', size: 12 });
+  lignes.seed = Math.round(r.total * 100) + Math.round(salaireA) + Math.round(salaireB) + 7;
+  return lignes;
+}
+
+function versOctetsWinAnsi(s) {
+  const out = [];
+  for (const ch of s) {
+    let c = ch.codePointAt(0);
+    if (c === 0x20ac) c = 0x80;
+    else if (c === 0x2019) c = 0x92;
+    else if (c === 0x201c) c = 0x93;
+    else if (c === 0x201d) c = 0x94;
+    else if (c === 0x2013 || c === 0x2014) c = 0x96;
+    else if (c === 0x2192) { out.push(45, 62); continue; }
+    else if (c === 0x202f || c === 0x00a0) c = 0x20;
+    out.push(c < 256 ? c : 0x3f);
+  }
+  return new Uint8Array(out);
+}
+
+function graine(seed) {
+  let s = (seed >>> 0) || 42;
+  return () => {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    return s;
+  };
+}
+
+function pdfDepuisLignes(lignes) {
+  const PW = 595, PH = 842, M = 40;
+  const pages = [];
+  let ops = [];
+  let y = PH - M - 10;
+  const next = graine(lignes.seed || 42);
+  lignes.forEach(l => {
+    if (l.barcode) {
+      if (y - 50 < M) { pages.push(ops); ops = []; y = PH - M - 10; }
+      const bw = PW - 2 * M;
+      let x = 0;
+      while (x < 1) {
+        const w = 0.004 + (next() % 3) * 0.004;
+        if (next() % 5 < 2) ops.push((M + x * bw).toFixed(2) + ' ' + (y - 34).toFixed(2) + ' ' + (w * bw).toFixed(2) + ' 34 re f');
+        x += w + 0.004 + (next() % 2) * 0.004;
+      }
+      y -= 50;
+      return;
+    }
+    const size = l.size || 13;
+    const lh = Math.round(size * 1.5);
+    if (y - lh < M) { pages.push(ops); ops = []; y = PH - M - 10; }
+    const font = l.bold ? '/F2' : '/F1';
+    const enc = versOctetsWinAnsi(l.t);
+    const w = enc.length * size * 0.6;
+    let x = M;
+    if (l.align === 'center') x = M + (PW - 2 * M - w) / 2;
+    else if (l.align === 'right') x = PW - M - w;
+    const esc = l.t.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+    ops.push('BT ' + font + ' ' + size + ' Tf ' + x.toFixed(2) + ' ' + y.toFixed(2) + ' Td (' + esc + ') Tj ET');
+    y -= lh;
+  });
+  pages.push(ops);
+
+  const n = pages.length;
+  const objF1 = 3 + 2 * n, objF2 = 4 + 2 * n, total = 5 + 2 * n;
+  const kids = [];
+  for (let i = 0; i < n; i++) kids.push((3 + 2 * i) + ' 0 R');
+  const contenu = [];
+  contenu[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+  contenu[2] = '<< /Type /Pages /Kids [' + kids.join(' ') + '] /Count ' + n + ' >>';
+  for (let i = 0; i < n; i++) {
+    contenu[3 + 2 * i] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + PW + ' ' + PH + '] /Resources << /Font << /F1 ' + objF1 + ' 0 R /F2 ' + objF2 + ' 0 R >> >> /Contents ' + (4 + 2 * i) + ' 0 R >>';
+  }
+  contenu[objF1] = '<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>';
+  contenu[objF2] = '<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>';
+  for (let i = 0; i < n; i++) contenu[4 + 2 * i] = { stream: versOctetsWinAnsi(pages[i].join('\n')) };
+
+  const chunks = [versOctetsWinAnsi('%PDF-1.4\n')];
+  const offsets = [0];
+  let len = chunks[0].length;
+  for (let i = 1; i < total; i++) {
+    offsets[i] = len;
+    if (contenu[i] && contenu[i].stream) {
+      const head = versOctetsWinAnsi(i + ' 0 obj\n<< /Length ' + contenu[i].stream.length + ' >>\nstream\n');
+      chunks.push(head); len += head.length;
+      chunks.push(contenu[i].stream); len += contenu[i].stream.length;
+      const tail = versOctetsWinAnsi('\nendstream\nendobj\n');
+      chunks.push(tail); len += tail.length;
+    } else {
+      const b = versOctetsWinAnsi(i + ' 0 obj\n' + contenu[i] + '\nendobj\n');
+      chunks.push(b); len += b.length;
+    }
+  }
+  const xrefPos = len;
+  let xref = 'xref\n0 ' + total + '\n0000000000 65535 f \n';
+  for (let i = 1; i < total; i++) xref += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  const fin = versOctetsWinAnsi(xref + 'trailer\n<< /Size ' + total + ' /Root 1 0 R >>\nstartxref\n' + xrefPos + '\n%%EOF\n');
+  chunks.push(fin); len += fin.length;
+
+  const out = new Uint8Array(len);
+  let p = 0;
+  chunks.forEach(c => { out.set(c, p); p += c.length; });
+  return out;
+}
+
 if (typeof document !== 'undefined') {
   const fmt = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
+  let etatCourant = null;
 
   function creerLigneDepense() {
     const ligne = document.createElement('div');
@@ -288,15 +422,20 @@ if (typeof document !== 'undefined') {
     const salaireB = Math.max(0, Number(document.getElementById('salaireB').value) || 0);
 
     const depenses = [];
+    const depensesDetail = [];
     document.querySelectorAll('#liste-depenses .depense').forEach(ligne => {
       const select = ligne.querySelector('.payeur');
       select.options[0].textContent = nomA;
       select.options[1].textContent = nomB;
       const montant = Number(ligne.querySelector('.montant').value) || 0;
-      if (montant > 0) depenses.push({ payeur: select.value, montant: montant });
+      if (montant > 0) {
+        depenses.push({ payeur: select.value, montant: montant });
+        depensesDetail.push({ desc: ligne.querySelector('.desc').value.trim(), payeur: select.value, montant: montant });
+      }
     });
 
     const r = calculerRemboursement(salaireA, salaireB, depenses);
+    etatCourant = { r: r, nomA: nomA, nomB: nomB, salaireA: salaireA, salaireB: salaireB, depensesDetail: depensesDetail };
 
     const detail = document.getElementById('detail');
     detail.innerHTML = '';
@@ -334,6 +473,85 @@ if (typeof document !== 'undefined') {
     document.getElementById('sankey').innerHTML = sankeySvg(r, nomA, nomB, fmt);
   }
 
+  function lignesTicketCourant() {
+    const e = etatCourant;
+    const dateStr = new Date().toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+    return construireTicket(e.r, e.nomA, e.nomB, e.salaireA, e.salaireB, e.depensesDetail, dateStr);
+  }
+
+  function telecharger(blob, nom) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = nom;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+
+  function rendrePng(lignes) {
+    const dpr = 2;
+    const base = 16;
+    const L = 44;
+    const padX = 16, padTop = 20, padBot = 24;
+    const probe = document.createElement('canvas').getContext('2d');
+    probe.font = base + 'px "Courier New", monospace';
+    const charW = probe.measureText('0').width;
+    const innerW = L * charW;
+    const W = Math.ceil(innerW + padX * 2);
+
+    let H = padTop + padBot;
+    const metas = lignes.map(l => {
+      const size = l.size || base;
+      const lh = Math.round(size * 1.5);
+      H += lh + (l.barcode ? 44 : 0);
+      return { l: l, size: size, lh: lh };
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+
+    let y = padTop;
+    const next = graine(lignes.seed || 42);
+    metas.forEach(m => {
+      if (m.l.barcode) {
+        ctx.fillStyle = '#111111';
+        let x = 0;
+        while (x < 1) {
+          const w = 0.004 + (next() % 3) * 0.004;
+          if (next() % 5 < 2) ctx.fillRect(padX + x * innerW, y + 4, Math.max(1, w * innerW), 34);
+          x += w + 0.004 + (next() % 2) * 0.004;
+        }
+        y += 44;
+        return;
+      }
+      ctx.font = (m.l.bold ? 'bold ' : '') + m.size + 'px "Courier New", monospace';
+      ctx.fillStyle = '#111111';
+      const tw = ctx.measureText(m.l.t).width;
+      let x = padX;
+      if (m.l.align === 'center') x = padX + (innerW - tw) / 2;
+      else if (m.l.align === 'right') x = padX + innerW - tw;
+      ctx.fillText(m.l.t, x, y + m.size);
+      y += m.lh;
+    });
+    return canvas;
+  }
+
+  document.getElementById('btn-png').addEventListener('click', () => {
+    const canvas = rendrePng(lignesTicketCourant());
+    canvas.toBlob(b => { if (b) telecharger(b, 'ticket-caisse.png'); }, 'image/png');
+  });
+
+  document.getElementById('btn-pdf').addEventListener('click', () => {
+    const bytes = pdfDepuisLignes(lignesTicketCourant());
+    telecharger(new Blob([bytes], { type: 'application/pdf' }), 'ticket-caisse.pdf');
+  });
+
   document.getElementById('ajouter').addEventListener('click', () => {
     document.getElementById('liste-depenses').appendChild(creerLigneDepense());
     mettreAJour();
@@ -353,7 +571,13 @@ if (typeof document !== 'undefined') {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { calculerRemboursement: calculerRemboursement, sankeySvg: sankeySvg };
+  module.exports = {
+    calculerRemboursement: calculerRemboursement,
+    sankeySvg: sankeySvg,
+    construireTicket: construireTicket,
+    pdfDepuisLignes: pdfDepuisLignes,
+    versOctetsWinAnsi: versOctetsWinAnsi
+  };
 }
 </script>
 </body>
