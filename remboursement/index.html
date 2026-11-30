@@ -12,7 +12,7 @@
 }
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--fond);color:var(--texte);line-height:1.5}
-main{max-width:720px;margin:0 auto;padding:24px 16px 64px}
+main{max-width:1080px;margin:0 auto;padding:24px 16px 64px}
 h1{font-size:1.6rem;margin:8px 0 4px}
 .sous-titre{color:var(--doux);margin:0 0 24px}
 .carte{background:var(--carte);border:1px solid var(--bord);border-radius:12px;padding:20px;margin-bottom:20px;box-shadow:0 1px 2px rgba(16,24,40,.05)}
@@ -37,10 +37,22 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
 .ligne-res .val{font-variant-numeric:tabular-nums;font-weight:600}
 .verdict{margin-top:16px;padding:16px;border-radius:10px;background:var(--accent-fond);border:1px solid var(--accent-bord);font-size:1.15rem;font-weight:700;text-align:center}
 .verdict.quittes{background:var(--ok-fond);border-color:var(--ok-bord);color:var(--ok)}
+.avec-sankey{display:flex;flex-direction:column;gap:20px}
+.avec-sankey .carte{margin-bottom:0}
+.carte-sankey svg{width:100%;height:auto;display:block}
+.carte-sankey svg text{font-family:inherit}
+.etiquette{font-size:12px;fill:#374151}
+.etiquette-dette{font-size:12.5px;font-weight:700;fill:#b45309}
+.sankey-vide{color:var(--doux);margin:0}
 @media (max-width:560px){
   .entete-depenses{display:none}
   .depense{grid-template-columns:1fr 1fr}
   .depense .champ-desc{grid-column:1/-1}
+}
+@media (min-width:960px){
+  .avec-sankey{flex-direction:row;align-items:flex-start}
+  .avec-sankey>.carte:first-child{flex:1 1 auto;min-width:0}
+  .carte-sankey{flex:0 0 470px;position:sticky;top:16px}
 }
 </style>
 </head>
@@ -82,11 +94,18 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
     <button type="button" id="ajouter" class="ajouter">+ Ajouter une dépense</button>
   </section>
 
-  <section class="carte" aria-live="polite">
-    <h2>3. Résultat</h2>
-    <div id="detail"></div>
-    <div id="verdict" class="verdict">Ajoute des dépenses pour voir qui doit rembourser qui.</div>
-  </section>
+  <div class="avec-sankey">
+    <section class="carte" aria-live="polite">
+      <h2>3. Résultat</h2>
+      <div id="detail"></div>
+      <div id="verdict" class="verdict">Ajoute des dépenses pour voir qui doit rembourser qui.</div>
+    </section>
+
+    <section class="carte carte-sankey">
+      <h2>4. Flux (qui paie quoi, qui doit quoi)</h2>
+      <div id="sankey"></div>
+    </section>
+  </div>
 </main>
 
 <script>
@@ -108,6 +127,112 @@ function calculerRemboursement(salaireA, salaireB, depenses) {
     debiteur: soldeA > 0 ? 'B' : (soldeA < 0 ? 'A' : null),
     montant: Math.abs(soldeA)
   };
+}
+
+function sankeySvg(r, nomA, nomB, fmt) {
+  const W = 640, nodeW = 18, maxH = 220, padB = 16, gapN = 16;
+  const total = r.total;
+  if (!(total > 0)) {
+    return '<p class="sankey-vide">Ajoute des dépenses pour voir les flux.</p>';
+  }
+  const dette = r.montant > 0;
+  const top = dette ? 42 : 14;
+  const scale = maxH / total;
+  const x = [120, 300, 478];
+  const C = { A: '#4f46e5', B: '#e11d48', pot: '#64748b', pA: '#a5b4fc', pB: '#fda4af', dette: '#f59e0b' };
+
+  function ech(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function empiler(liste) {
+    const res = [];
+    let y = top;
+    liste.forEach(n => {
+      if (n.val > 0) {
+        const h = n.val * scale;
+        res.push({ id: n.id, nom: n.nom, val: n.val, y: y, h: h, couleur: n.couleur });
+        y += h + gapN;
+      }
+    });
+    return res;
+  }
+
+  const col0 = empiler([
+    { id: 'A', nom: nomA, val: r.payeA, couleur: C.A },
+    { id: 'B', nom: nomB, val: r.payeB, couleur: C.B }
+  ]);
+  const col2 = empiler([
+    { id: 'A2', nom: nomA, val: r.partA, couleur: C.pA },
+    { id: 'B2', nom: nomB, val: r.partB, couleur: C.pB }
+  ]);
+  const hauteur = col => (col.length ? col[col.length - 1].y + col[col.length - 1].h - top : 0);
+  const pot = { y: top, h: Math.max(hauteur(col0), hauteur(col2)) };
+  const H = top + pot.h + padB;
+
+  const liens = [];
+  let cur = pot.y;
+  col0.forEach(n => {
+    liens.push({ x0: x[0] + nodeW, y0: n.y, w0: n.h, x1: x[1], y1: cur, w1: n.h, couleur: n.couleur, texte: ech(n.nom) + ' paie ' + fmt.format(n.val) });
+    cur += n.h;
+  });
+  cur = pot.y;
+  col2.forEach(n => {
+    liens.push({ x0: x[1] + nodeW, y0: cur, w0: n.h, x1: x[2], y1: n.y, w1: n.h, couleur: C.pot, texte: 'part de ' + ech(n.nom) + ' : ' + fmt.format(n.val) });
+    cur += n.h;
+  });
+
+  function ruban(l) {
+    const dx = (l.x1 - l.x0) / 2;
+    return 'M' + l.x0 + ' ' + l.y0 +
+      ' C' + (l.x0 + dx) + ' ' + l.y0 + ' ' + (l.x1 - dx) + ' ' + l.y1 + ' ' + l.x1 + ' ' + l.y1 +
+      ' L' + l.x1 + ' ' + (l.y1 + l.w1) +
+      ' C' + (l.x1 - dx) + ' ' + (l.y1 + l.w1) + ' ' + (l.x0 + dx) + ' ' + (l.y0 + l.w0) + ' ' + l.x0 + ' ' + (l.y0 + l.w0) + ' Z';
+  }
+
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Diagramme de flux : qui paie quoi et qui doit quoi a qui">';
+  liens.forEach(l => {
+    svg += '<path d="' + ruban(l) + '" fill="' + l.couleur + '" fill-opacity="0.4"><title>' + l.texte + '</title></path>';
+  });
+
+  if (dette) {
+    const autre = r.debiteur === 'A' ? 'B' : 'A';
+    const deb = col0.find(n => n.id === r.debiteur) || col2.find(n => n.id === r.debiteur + '2');
+    const cred = col0.find(n => n.id === autre);
+    const nomDeb = r.debiteur === 'A' ? nomA : nomB;
+    const nomCred = autre === 'A' ? nomA : nomB;
+    const w = r.montant * scale;
+    const arcY = 10;
+    let sx, sy;
+    if (deb) {
+      sx = (col0.indexOf(deb) !== -1 ? x[0] : x[2]) + nodeW / 2;
+      sy = deb.y;
+    } else {
+      sx = x[1] + nodeW / 2;
+      sy = pot.y;
+    }
+    const tx = x[0] + nodeW / 2;
+    const ty = cred ? cred.y : pot.y;
+    svg += '<path d="M' + (sx - w / 2) + ' ' + sy +
+      ' C' + (sx - w / 2) + ' ' + arcY + ' ' + (tx + w / 2) + ' ' + arcY + ' ' + (tx + w / 2) + ' ' + ty +
+      ' L' + (tx - w / 2) + ' ' + ty +
+      ' C' + (tx - w / 2) + ' ' + arcY + ' ' + (sx + w / 2) + ' ' + arcY + ' ' + (sx + w / 2) + ' ' + sy +
+      ' Z" fill="' + C.dette + '" fill-opacity="0.55"><title>' + ech(nomDeb) + ' doit ' + fmt.format(r.montant) + ' a ' + ech(nomCred) + '</title></path>';
+    svg += '<text x="' + ((sx + tx) / 2) + '" y="' + (top - 12) + '" text-anchor="middle" class="etiquette-dette">' + ech(nomDeb) + ' → ' + ech(nomCred) + ' : ' + fmt.format(r.montant) + '</text>';
+  }
+
+  col0.forEach(n => {
+    svg += '<rect x="' + x[0] + '" y="' + n.y + '" width="' + nodeW + '" height="' + n.h + '" rx="3" fill="' + n.couleur + '"><title>' + ech(n.nom) + ' a payé ' + fmt.format(n.val) + '</title></rect>';
+    svg += '<text x="' + (x[0] - 8) + '" y="' + (n.y + n.h / 2 + 4) + '" text-anchor="end" class="etiquette">' + ech(n.nom) + ' · ' + fmt.format(n.val) + '</text>';
+  });
+  svg += '<rect x="' + x[1] + '" y="' + pot.y + '" width="' + nodeW + '" height="' + pot.h + '" rx="3" fill="' + C.pot + '"><title>Total des dépenses : ' + fmt.format(total) + '</title></rect>';
+  svg += '<text x="' + (x[1] + nodeW / 2) + '" y="' + (pot.y + pot.h + 15) + '" text-anchor="middle" class="etiquette">Dépenses · ' + fmt.format(total) + '</text>';
+  col2.forEach(n => {
+    svg += '<rect x="' + x[2] + '" y="' + n.y + '" width="' + nodeW + '" height="' + n.h + '" rx="3" fill="' + n.couleur + '"><title>Part de ' + ech(n.nom) + ' : ' + fmt.format(n.val) + '</title></rect>';
+    svg += '<text x="' + (x[2] + nodeW + 8) + '" y="' + (n.y + n.h / 2 + 4) + '" text-anchor="start" class="etiquette">' + ech(n.nom) + ' · ' + fmt.format(n.val) + '</text>';
+  });
+  svg += '</svg>';
+  return svg;
 }
 
 if (typeof document !== 'undefined') {
@@ -205,6 +330,8 @@ if (typeof document !== 'undefined') {
     } else {
       verdict.textContent = 'Ajoute des dépenses pour voir qui doit rembourser qui.';
     }
+
+    document.getElementById('sankey').innerHTML = sankeySvg(r, nomA, nomB, fmt);
   }
 
   document.getElementById('ajouter').addEventListener('click', () => {
@@ -226,7 +353,7 @@ if (typeof document !== 'undefined') {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { calculerRemboursement: calculerRemboursement };
+  module.exports = { calculerRemboursement: calculerRemboursement, sankeySvg: sankeySvg };
 }
 </script>
 </body>
