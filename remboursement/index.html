@@ -32,6 +32,8 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
 .supprimer:hover{background:#fef2f2}
 .ajouter{font:inherit;margin-top:8px;padding:9px 16px;border:1px dashed var(--accent);border-radius:8px;background:var(--accent-fond);color:var(--accent);font-weight:600;cursor:pointer}
 .ajouter:hover{background:#e0e7ff}
+.reinitialiser{font:inherit;margin-top:8px;margin-left:8px;padding:9px 14px;border:1px solid var(--bord);border-radius:8px;background:#fff;color:var(--doux);cursor:pointer}
+.reinitialiser:hover{background:#fef2f2;color:#b91c1c;border-color:#fecaca}
 .ligne-res{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px dashed var(--bord)}
 .ligne-res:last-of-type{border-bottom:none}
 .ligne-res .val{font-variant-numeric:tabular-nums;font-weight:600}
@@ -61,7 +63,7 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
 <body>
 <main>
   <h1>Qui doit rembourser qui ?</h1>
-  <p class="sous-titre">Entre vos salaires et vos dépenses communes : l'outil répartit chaque dépense au prorata des salaires, puis indique qui doit rembourser qui.</p>
+  <p class="sous-titre">Entre vos salaires et vos dépenses communes : l'outil répartit chaque dépense au prorata des salaires, puis indique qui doit rembourser qui. Tes saisies sont enregistrées automatiquement dans ton navigateur et restaurées à ta prochaine visite.</p>
 
   <section class="carte">
     <h2>1. Salaires</h2>
@@ -94,6 +96,7 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
     </div>
     <div id="liste-depenses"></div>
     <button type="button" id="ajouter" class="ajouter">+ Ajouter une dépense</button>
+    <button type="button" id="reinitialiser" class="reinitialiser">Réinitialiser</button>
   </section>
 
   <div class="avec-sankey">
@@ -132,6 +135,27 @@ function calculerRemboursement(salaireA, salaireB, depenses) {
     soldeA: soldeA,
     debiteur: soldeA > 0 ? 'B' : (soldeA < 0 ? 'A' : null),
     montant: Math.abs(soldeA)
+  };
+}
+
+function normaliserSauvegarde(brut) {
+  let e;
+  try { e = JSON.parse(brut); } catch (err) { return null; }
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
+  const nom = v => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 60) : null);
+  const depenses = Array.isArray(e.depenses)
+    ? e.depenses.map(d => ({
+        desc: String((d && d.desc) || '').slice(0, 120),
+        payeur: d && d.payeur === 'B' ? 'B' : 'A',
+        montant: Math.max(0, Number(d && d.montant) || 0)
+      })).slice(0, 200)
+    : [];
+  return {
+    nomA: nom(e.nomA) || 'Toi',
+    nomB: nom(e.nomB) || 'Ta copine',
+    salaireA: Math.max(0, Number(e.salaireA) || 0),
+    salaireB: Math.max(0, Number(e.salaireB) || 0),
+    depenses: depenses
   };
 }
 
@@ -372,6 +396,45 @@ if (typeof document !== 'undefined') {
   const fmt = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
   let etatCourant = null;
 
+  function sauvegarderEtat() {
+    if (!etatCourant) return;
+    try {
+      localStorage.setItem('remboursement-etat-v1', JSON.stringify({
+        nomA: etatCourant.nomA,
+        nomB: etatCourant.nomB,
+        salaireA: etatCourant.salaireA,
+        salaireB: etatCourant.salaireB,
+        depenses: etatCourant.depensesDetail
+      }));
+    } catch (err) {}
+  }
+
+  function restaurerEtat() {
+    let sauvegarde = null;
+    try {
+      sauvegarde = normaliserSauvegarde(localStorage.getItem('remboursement-etat-v1'));
+    } catch (err) {
+      sauvegarde = null;
+    }
+    if (!sauvegarde) return;
+    document.getElementById('nomA').value = sauvegarde.nomA;
+    document.getElementById('nomB').value = sauvegarde.nomB;
+    document.getElementById('salaireA').value = sauvegarde.salaireA > 0 ? sauvegarde.salaireA : '';
+    document.getElementById('salaireB').value = sauvegarde.salaireB > 0 ? sauvegarde.salaireB : '';
+    const liste = document.getElementById('liste-depenses');
+    liste.innerHTML = '';
+    const rows = sauvegarde.depenses.length ? sauvegarde.depenses : [null];
+    rows.forEach(d => {
+      const ligne = creerLigneDepense();
+      if (d) {
+        ligne.querySelector('.desc').value = d.desc;
+        ligne.querySelector('.payeur').value = d.payeur;
+        ligne.querySelector('.montant').value = d.montant > 0 ? d.montant : '';
+      }
+      liste.appendChild(ligne);
+    });
+  }
+
   function creerLigneDepense() {
     const ligne = document.createElement('div');
     ligne.className = 'depense';
@@ -428,10 +491,8 @@ if (typeof document !== 'undefined') {
       select.options[0].textContent = nomA;
       select.options[1].textContent = nomB;
       const montant = Number(ligne.querySelector('.montant').value) || 0;
-      if (montant > 0) {
-        depenses.push({ payeur: select.value, montant: montant });
-        depensesDetail.push({ desc: ligne.querySelector('.desc').value.trim(), payeur: select.value, montant: montant });
-      }
+      depensesDetail.push({ desc: ligne.querySelector('.desc').value.trim(), payeur: select.value, montant: montant });
+      if (montant > 0) depenses.push({ payeur: select.value, montant: montant });
     });
 
     const r = calculerRemboursement(salaireA, salaireB, depenses);
@@ -471,12 +532,13 @@ if (typeof document !== 'undefined') {
     }
 
     document.getElementById('sankey').innerHTML = sankeySvg(r, nomA, nomB, fmt);
+    sauvegarderEtat();
   }
 
   function lignesTicketCourant() {
     const e = etatCourant;
     const dateStr = new Date().toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
-    return construireTicket(e.r, e.nomA, e.nomB, e.salaireA, e.salaireB, e.depensesDetail, dateStr);
+    return construireTicket(e.r, e.nomA, e.nomB, e.salaireA, e.salaireB, e.depensesDetail.filter(d => d.montant > 0), dateStr);
   }
 
   function telecharger(blob, nom) {
@@ -552,6 +614,18 @@ if (typeof document !== 'undefined') {
     telecharger(new Blob([bytes], { type: 'application/pdf' }), 'ticket-caisse.pdf');
   });
 
+  document.getElementById('reinitialiser').addEventListener('click', () => {
+    try { localStorage.removeItem('remboursement-etat-v1'); } catch (err) {}
+    document.getElementById('nomA').value = 'Toi';
+    document.getElementById('nomB').value = 'Ta copine';
+    document.getElementById('salaireA').value = '';
+    document.getElementById('salaireB').value = '';
+    const liste = document.getElementById('liste-depenses');
+    liste.innerHTML = '';
+    liste.appendChild(creerLigneDepense());
+    mettreAJour();
+  });
+
   document.getElementById('ajouter').addEventListener('click', () => {
     document.getElementById('liste-depenses').appendChild(creerLigneDepense());
     mettreAJour();
@@ -566,7 +640,10 @@ if (typeof document !== 'undefined') {
 
   document.querySelector('main').addEventListener('input', mettreAJour);
 
-  document.getElementById('liste-depenses').appendChild(creerLigneDepense());
+  restaurerEtat();
+  if (document.querySelectorAll('#liste-depenses .depense').length === 0) {
+    document.getElementById('liste-depenses').appendChild(creerLigneDepense());
+  }
   mettreAJour();
 }
 
@@ -576,7 +653,8 @@ if (typeof module !== 'undefined' && module.exports) {
     sankeySvg: sankeySvg,
     construireTicket: construireTicket,
     pdfDepuisLignes: pdfDepuisLignes,
-    versOctetsWinAnsi: versOctetsWinAnsi
+    versOctetsWinAnsi: versOctetsWinAnsi,
+    normaliserSauvegarde: normaliserSauvegarde
   };
 }
 </script>
