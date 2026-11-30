@@ -506,7 +506,7 @@ function renderCityList(schedule) {
 
   let html = '';
   if (home) {
-    html += '<li class="city-card home-card">'
+    html += '<li class="city-card home-card" style="--city:#475569">'
       + '<div class="city-main">'
       + '<span class="city-index" style="background:#475569">1</span>'
       + '<div class="city-id">'
@@ -536,7 +536,7 @@ function renderCityList(schedule) {
     const missing = (city.lat == null || city.lon == null);
     return (
       '<li class="city-card ' + (t.mode === 'off' ? 'card-off' : 'card-not-off')
-      + (t.reservation ? ' card-res' : '') + '" draggable="true" data-id="' + city.id + '">'
+      + (t.reservation ? ' card-res' : '') + '" draggable="true" style="--city:' + colorFor(i) + '" data-id="' + city.id + '">'
       + '<div class="city-main">'
       + '<span class="city-index" style="background:' + colorFor(i) + '">' + (base + i) + '</span>'
       + '<div class="city-id">'
