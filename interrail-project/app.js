@@ -156,10 +156,13 @@ function getPass() {
 // - Le réglage « Départ le » = date de départ de la ville de résidence (premier trajet).
 // - Chaque ville a une date d'arrivée et une date de départ (épinglées, ou calculées) :
 //   arrivée le 15, départ le 17 => 2 jours de visite (15 et 16), le 17 est le jour de départ.
-// - Le trajet vers une ville occupe les dates [départ précédent .. arrivée - 1].
-//   Train de nuit : on part le soir de la date D (jour de départ) et on arrive le
-//   matin suivant ; l'arrivée est donc le premier jour de visite, et le trajet
-//   n'occupe que la date de départ. Règle 19 h : 1 seul jour de pass consommé.
+// - Un trajet ne prend jamais un jour dédié en plus du séjour :
+//   - trajet de jour : on part le matin et on arrive le jour même ; l'arrivée
+//     est le premier jour de visite (le trajet est inclus dans ce premier jour) ;
+//   - train de nuit : il part le soir du DERNIER jour de visite de la ville
+//     précédente et on arrive le lendemain matin, qui est le premier jour de
+//     visite de la ville suivante (règle 19 h : 1 seul jour de pass consommé).
+//   Le calendrier montre le chevauchement trajet / séjour sur ces dates.
 function computeSchedule() {
   const segments = [];
   const issues = [];
@@ -170,28 +173,58 @@ function computeSchedule() {
   let stayBudget = 0;
   let missingCoords = 0;
   const start = parseDate(state.startDate);
-  let cursor = start ? new Date(start) : null;
+  let cursor = start ? new Date(start) : null; // date de départ du prochain trajet
+  let lastArrival = null; // date d'arrivée dans la ville précédente
 
   state.cities.forEach((city, i) => {
     const t = city.travelTo || { mode: 'pass', price: 0, travelDays: 1, night: false, reservation: false, resPrice: 0, homeCountry: false };
     const night = !!t.night;
+    const travelDays = Math.max(1, parseInt(t.travelDays, 10) || 1);
 
     // ----- Trajet vers cette ville -----
     let arrival = null;
     let travelStart = null;
     if (cursor) {
-      travelStart = new Date(cursor);
-      // Arrivée auto : nuit = le lendemain du départ ; sinon selon la durée du trajet.
-      const autoOffset = night ? 1 : Math.max(1, parseInt(t.travelDays, 10) || 1) - 1;
-      if (city.arrival) {
-        arrival = parseDate(city.arrival);
-        if (arrival < travelStart) {
-          issues.push('Arrivée à ' + city.name + ' le ' + fmtShort(arrival)
-            + ' avant le départ le ' + fmtShort(travelStart) + ' : dates incohérentes.');
-          arrival = new Date(travelStart);
+      if (night) {
+        // Départ le soir : le jour de départ de la résidence au 1er trajet,
+        // sinon la veille de l'arrivée (le dernier jour de visite précédent).
+        let earliestStart;
+        if (i === 0) {
+          earliestStart = new Date(cursor);
+        } else if (lastArrival && addDays(cursor, -1) < lastArrival) {
+          earliestStart = new Date(lastArrival);
+        } else {
+          earliestStart = addDays(cursor, -1);
+        }
+        if (city.arrival) {
+          arrival = parseDate(city.arrival);
+          const minArrival = addDays(earliestStart, 1);
+          if (arrival < minArrival) {
+            issues.push('Arrivée à ' + city.name + ' le ' + fmtShort(arrival)
+              + ' impossible : le train de nuit ne peut partir qu\u2019après le ' + fmtShort(earliestStart) + ' au soir.');
+            arrival = minArrival;
+          }
+          // Le train de nuit part la veille de l'arrivée
+          travelStart = addDays(arrival, -1) < earliestStart ? new Date(earliestStart) : addDays(arrival, -1);
+        } else {
+          travelStart = new Date(earliestStart);
+          arrival = addDays(travelStart, 1);
         }
       } else {
-        arrival = addDays(travelStart, autoOffset);
+        // Trajet de jour : départ le matin, arrivée le jour même (ou après
+        // plusieurs jours) ; l'arrivée est le premier jour de visite.
+        travelStart = new Date(cursor);
+        const autoArrival = addDays(travelStart, travelDays - 1);
+        if (city.arrival) {
+          arrival = parseDate(city.arrival);
+          if (arrival < travelStart) {
+            issues.push('Arrivée à ' + city.name + ' le ' + fmtShort(arrival)
+              + ' avant le départ le ' + fmtShort(travelStart) + ' : dates incohérentes.');
+            arrival = travelStart;
+          }
+        } else {
+          arrival = autoArrival;
+        }
       }
     }
     const travelSpan = travelStart && arrival ? diffDays(travelStart, arrival) : 0;
@@ -245,6 +278,7 @@ function computeSchedule() {
     }
     segments.push(stay);
     if (departure) cursor = new Date(departure);
+    if (arrival) lastArrival = new Date(arrival);
   });
 
   const totals = {
@@ -557,30 +591,65 @@ function renderCalendar(schedule) {
     return;
   }
 
-  // Associe chaque date à un segment + numéro de jour
+  // Chaque date peut porter : un séjour (fond coloré) + des pastilles de
+  // trajet en chevauchement (train de nuit le soir, arrivée le matin...).
   const dayMap = new Map();
+  const dayEntry = (d) => {
+    const key = dateKey(d);
+    let e = dayMap.get(key);
+    if (!e) { e = { stay: null, dep: false, travel: null, pills: [] }; dayMap.set(key, e); }
+    return e;
+  };
+
   schedule.segments.forEach(seg => {
-    if (!seg.start || seg.days <= 0) return;
+    if (seg.type !== 'stay' || !seg.start || seg.days <= 0) return;
     for (let k = 0; k < seg.days; k++) {
-      const d = addDays(seg.start, k);
-      dayMap.set(dateKey(d), { seg, dayNum: diffDays(start, d) + 1 });
+      dayEntry(addDays(seg.start, k)).stay = seg;
     }
   });
 
-  // Le jour de départ de la dernière ville (retour) lui appartient s'il n'est
-  // pas déjà couvert par un séjour.
+  // Le jour de départ de la dernière ville (retour) lui appartient
   if (totals.endDate) {
-    const endKey = dateKey(totals.endDate);
-    if (!dayMap.has(endKey)) {
-      let lastStay = null;
-      for (let j = schedule.segments.length - 1; j >= 0; j--) {
-        if (schedule.segments[j].type === 'stay') { lastStay = schedule.segments[j]; break; }
-      }
-      if (lastStay) {
-        dayMap.set(endKey, { seg: lastStay, dayNum: diffDays(start, totals.endDate) + 1, dep: true });
-      }
+    let lastStay = null;
+    for (let j = schedule.segments.length - 1; j >= 0; j--) {
+      if (schedule.segments[j].type === 'stay') { lastStay = schedule.segments[j]; break; }
+    }
+    if (lastStay) {
+      const e = dayEntry(totals.endDate);
+      e.stay = e.stay || lastStay;
+      e.dep = true;
     }
   }
+
+  schedule.segments.forEach(seg => {
+    if (seg.type !== 'travel' || !seg.start || !seg.arrival) return;
+    const span = diffDays(seg.start, seg.arrival);
+    const mark = (d, kind) => {
+      const e = dayEntry(d);
+      if (kind === 'arrival') {
+        // Le matin de l'arrivée : pastille sur le premier jour de visite
+        if (e.stay) {
+          e.pills.push({
+            text: span === 0 && !seg.night ? 'trajet · arrivée' : 'arrivée',
+            cls: 'pill-arr'
+          });
+        }
+      } else if (!e.stay) {
+        // Date dédiée au trajet (premier trajet depuis la résidence, longue distance)
+        e.travel = seg;
+      } else {
+        // Chevauchement : le trajet partage la date avec un séjour
+        e.pills.push({ text: seg.night ? 'train de nuit' : 'trajet', cls: seg.night ? 'pill-night' : (seg.mode === 'pass' ? 'pill-pass' : 'pill-off') });
+      }
+    };
+    if (seg.night) {
+      mark(seg.start, 'evening');
+      for (let k = 1; k < span; k++) mark(addDays(seg.start, k), 'full');
+    } else if (span >= 1) {
+      for (let k = 0; k < span; k++) mark(addDays(seg.start, k), 'full');
+    }
+    mark(seg.arrival, 'arrival');
+  });
 
   const end = totals.endDate;
   const today = new Date();
@@ -607,9 +676,9 @@ function renderCalendar(schedule) {
         html += '<div class="cal-day cal-empty"><span class="d">' + day + '</span></div>';
         continue;
       }
-      const seg = entry.seg;
-      let cls, tint = '', lbl;
-      if (seg.type === 'travel') {
+      let cls, tint = '', lbl, pills = '';
+      if (entry.travel) {
+        const seg = entry.travel;
         cls = seg.mode === 'pass' ? 'cal-travel-pass' : 'cal-travel-off';
         lbl = seg.mode === 'pass' ? 'Trajet (pass' + (seg.night ? ', nuit' : '') + ')'
           : 'Trajet hors pass' + (seg.price ? ' (' + money(seg.price) + ')' : '');
@@ -617,16 +686,21 @@ function renderCalendar(schedule) {
           lbl += seg.resPrice ? ' · rés. ' + money(seg.resPrice) : ' · rés.';
         }
       } else {
+        const seg = entry.stay;
         cls = 'cal-stay';
         tint = ' style="background:' + colorFor(seg.cityIndex) + '22"';
         lbl = entry.dep
           ? seg.city.name + ' (départ)'
           : seg.city.name + (seg.days > 1 ? ' (' + seg.days + ' j)' : '');
       }
+      entry.pills.forEach(p => {
+        pills += '<span class="cal-pill ' + p.cls + '">' + escapeHtml(p.text) + '</span>';
+      });
       html += '<div class="cal-day ' + cls + (key === todayKey ? ' cal-today' : '') + '"' + tint + '>'
         + '<span class="d">' + day + '</span>'
-        + '<span class="pday">J' + entry.dayNum + '</span>'
+        + '<span class="pday">J' + (diffDays(start, d) + 1) + '</span>'
         + '<span class="lbl">' + escapeHtml(lbl) + '</span>'
+        + pills
         + '</div>';
     }
     html += '</div></div>';

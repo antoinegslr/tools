@@ -334,6 +334,23 @@ h2 small { color: var(--muted); font-weight: 400; }
 .cal-today { outline: 2px solid #0f172a; outline-offset: -2px; }
 .cal-hint { color: var(--muted); font-size: 0.9rem; }
 
+/* Pastilles de chevauchement trajet / séjour dans le calendrier */
+.cal-pill {
+  display: block;
+  width: fit-content;
+  font-size: 0.58rem;
+  line-height: 1.35;
+  border-radius: 4px;
+  padding: 0 4px;
+  color: #fff;
+  margin-top: 2px;
+  white-space: nowrap;
+}
+.pill-pass { background: #2563eb; }
+.pill-off { background: #d97706; }
+.pill-night { background: #5b21b6; }
+.pill-arr { background: #475569; }
+
 .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; font-size: 0.75rem; color: var(--muted); }
 .legend-item { display: inline-flex; align-items: center; gap: 5px; }
 .sw { width: 13px; height: 13px; border-radius: 4px; display: inline-block; }
