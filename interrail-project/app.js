@@ -59,6 +59,9 @@ function normalizeCities(s) {
     country: c.country || '',
     lat: (typeof c.lat === 'number') ? c.lat : null,
     lon: (typeof c.lon === 'number') ? c.lon : null,
+    // Dates épinglées par l'utilisateur ; null = calculées automatiquement
+    arrival: (typeof c.arrival === 'string' && c.arrival) ? c.arrival : null,
+    departure: (typeof c.departure === 'string' && c.departure) ? c.departure : null,
     days: Number.isFinite(c.days) ? c.days : 2,
     lodging: Number.isFinite(c.lodging) ? c.lodging : 0,
     food: Number.isFinite(c.food) ? c.food : 0,
@@ -149,10 +152,17 @@ function getPass() {
 
 /* ================= Calcul de l'itinéraire ================= */
 
-// Règle 19 h : un train de nuit (départ après 19 h) consomme 1 seul jour de
-// pass (on note la date d'arrivée), mais occupe 2 dates de calendrier.
+// Modèle de dates :
+// - Le réglage « Départ le » = date de départ de la ville de résidence (premier trajet).
+// - Chaque ville a une date d'arrivée et une date de départ (épinglées, ou calculées) :
+//   arrivée le 15, départ le 17 => 2 jours de visite (15 et 16), le 17 est le jour de départ.
+// - Le trajet vers une ville occupe les dates [départ précédent .. arrivée - 1].
+//   Train de nuit : on part le soir de la date D (jour de départ) et on arrive le
+//   matin suivant ; l'arrivée est donc le premier jour de visite, et le trajet
+//   n'occupe que la date de départ. Règle 19 h : 1 seul jour de pass consommé.
 function computeSchedule() {
   const segments = [];
+  const issues = [];
   let passDaysUsed = 0;
   let extraCost = 0;
   let resCost = 0;
@@ -164,11 +174,28 @@ function computeSchedule() {
 
   state.cities.forEach((city, i) => {
     const t = city.travelTo || { mode: 'pass', price: 0, travelDays: 1, night: false, reservation: false, resPrice: 0, homeCountry: false };
-    const travelDays = Math.max(1, parseInt(t.travelDays, 10) || 1);
     const night = !!t.night;
-    const calSpan = night ? Math.max(2, travelDays) : travelDays;
-    const passCost = t.mode === 'pass' ? (night ? 1 : travelDays) : 0;
 
+    // ----- Trajet vers cette ville -----
+    let arrival = null;
+    let travelStart = null;
+    if (cursor) {
+      travelStart = new Date(cursor);
+      // Arrivée auto : nuit = le lendemain du départ ; sinon selon la durée du trajet.
+      const autoOffset = night ? 1 : Math.max(1, parseInt(t.travelDays, 10) || 1) - 1;
+      if (city.arrival) {
+        arrival = parseDate(city.arrival);
+        if (arrival < travelStart) {
+          issues.push('Arrivée à ' + city.name + ' le ' + fmtShort(arrival)
+            + ' avant le départ le ' + fmtShort(travelStart) + ' : dates incohérentes.');
+          arrival = new Date(travelStart);
+        }
+      } else {
+        arrival = addDays(travelStart, autoOffset);
+      }
+    }
+    const travelSpan = travelStart && arrival ? diffDays(travelStart, arrival) : 0;
+    const passCost = t.mode === 'pass' ? Math.max(1, travelSpan) : 0;
     if (t.mode === 'pass') {
       passDaysUsed += passCost;
       if (t.homeCountry) homeDays += passCost;
@@ -180,37 +207,53 @@ function computeSchedule() {
 
     const travel = {
       type: 'travel', cityIndex: i, city, mode: t.mode, night,
-      days: calSpan, passDays: passCost,
+      days: travelSpan, passDays: passCost,
       price: t.mode === 'off' ? (Number(t.price) || 0) : 0,
       reservation: !!t.reservation, resPrice: t.reservation ? (Number(t.resPrice) || 0) : 0,
       homeCountry: !!t.homeCountry
     };
-    if (cursor) {
-      travel.start = new Date(cursor);
-      travel.end = addDays(cursor, calSpan - 1);
-      cursor = addDays(cursor, calSpan);
+    if (travelStart && arrival) {
+      travel.start = travelStart;
+      travel.end = addDays(travelStart, travelSpan - 1);
+      travel.arrival = new Date(arrival);
     }
     segments.push(travel);
 
-    const stayDays = Math.max(0, parseInt(city.days, 10) || 0);
-    const cityBudget = (Number(city.lodging) || 0) * stayDays + (Number(city.food) || 0) * stayDays;
+    // ----- Séjour dans cette ville -----
+    let departure = null;
+    if (arrival) {
+      const autoDeparture = addDays(arrival, Math.max(0, parseInt(city.days, 10) || 0));
+      if (city.departure) {
+        departure = parseDate(city.departure);
+        if (departure < arrival) {
+          issues.push('Départ de ' + city.name + ' le ' + fmtShort(departure)
+            + ' avant l\u2019arrivée le ' + fmtShort(arrival) + ' : dates incohérentes.');
+          departure = autoDeparture;
+        }
+      } else {
+        departure = autoDeparture;
+      }
+    }
+    const stayDays = arrival && departure ? diffDays(arrival, departure)
+      : Math.max(0, parseInt(city.days, 10) || 0);
+    const cityBudget = ((Number(city.lodging) || 0) + (Number(city.food) || 0)) * stayDays;
     stayBudget += cityBudget;
     const stay = { type: 'stay', cityIndex: i, city, days: stayDays, budget: cityBudget };
-    if (cursor) {
-      stay.start = new Date(cursor);
-      stay.end = addDays(cursor, stayDays - 1);
-      cursor = addDays(cursor, stayDays);
+    if (arrival && departure) {
+      stay.start = new Date(arrival);
+      stay.end = addDays(arrival, stayDays - 1);
     }
     segments.push(stay);
+    if (departure) cursor = new Date(departure);
   });
 
   const totals = {
-    passDaysUsed, extraCost, resCost, homeDays, stayBudget, missingCoords,
+    passDaysUsed, extraCost, resCost, homeDays, stayBudget, missingCoords, issues,
     tripDays: 0, endDate: null
   };
-  if (start && segments.length) {
-    totals.tripDays = diffDays(start, cursor);
-    totals.endDate = addDays(cursor, -1);
+  if (start && cursor && state.cities.length) {
+    totals.endDate = new Date(cursor); // date de départ de la dernière ville
+    totals.tripDays = diffDays(start, cursor) + 1;
   }
   return { segments, totals };
 }
@@ -444,16 +487,18 @@ function renderCityList(schedule) {
 
   html += state.cities.map((city, i) => {
     const t = city.travelTo || { mode: 'pass', price: 0, travelDays: 1, night: false, reservation: false, resPrice: 0, homeCountry: false };
-    const travel = schedule.segments[2 * i];
     const stay = schedule.segments[2 * i + 1];
 
     let datesLine = '';
-    if (travel && travel.start) {
-      datesLine = 'Trajet : ' + fmtShort(travel.start) + (travel.days > 1 ? ' – ' + fmtShort(travel.end) : '');
-      if (stay && stay.days > 0) datesLine += ' · Séjour : ' + fmtShort(stay.start) + ' – ' + fmtShort(stay.end);
+    if (stay && stay.start) {
+      const dep = addDays(stay.start, stay.days);
+      datesLine = 'Arrivée : ' + fmtShort(stay.start) + ' · Départ : ' + fmtShort(dep)
+        + ' · ' + stay.days + (stay.days > 1 ? ' jours' : ' jour') + ' sur place';
     }
     if (stay && stay.budget > 0) datesLine += ' · Séjour ~' + money(stay.budget);
 
+    const arrivalVal = city.arrival || (stay && stay.start ? dateKey(stay.start) : '');
+    const departureVal = city.departure || (stay && stay.start ? dateKey(addDays(stay.start, stay.days)) : '');
     const missing = (city.lat == null || city.lon == null);
     return (
       '<li class="city-card ' + (t.mode === 'off' ? 'card-off' : 'card-not-off')
@@ -473,7 +518,8 @@ function renderCityList(schedule) {
       + '<div class="city-fields">'
       + '<div class="fields-group">'
       + '<span class="group-title">Séjour</span>'
-      + '<label>Jours <input type="number" min="0" step="1" data-f="days" value="' + (city.days != null ? city.days : 2) + '"></label>'
+      + '<label>Arrivée <input type="date" data-f="arrival" value="' + arrivalVal + '"></label>'
+      + '<label>Départ <input type="date" data-f="departure" value="' + departureVal + '"></label>'
       + '<label>Héberg. <input type="number" min="0" step="1" data-f="lodging" value="' + (Number(city.lodging) || 0) + '"> €/nuit</label>'
       + '<label>Repas <input type="number" min="0" step="1" data-f="food" value="' + (Number(city.food) || 0) + '"> €/jour</label>'
       + '</div>'
@@ -484,7 +530,6 @@ function renderCityList(schedule) {
       + '<option value="off"' + (t.mode === 'off' ? ' selected' : '') + '>Hors pass</option>'
       + '</select></label>'
       + '<label class="off-only">Prix <input type="number" min="0" step="0.01" data-f="price" value="' + (Number(t.price) || 0) + '"> €</label>'
-      + '<label>Jours <input type="number" min="1" max="5" step="1" data-f="travelDays" value="' + (t.travelDays || 1) + '"></label>'
       + '<label class="checkbox"><input type="checkbox" data-f="night"' + (t.night ? ' checked' : '') + '> Train de nuit</label>'
       + '<label class="checkbox pass-only"><input type="checkbox" data-f="homeCountry"' + (t.homeCountry ? ' checked' : '') + '> ' + escapeHtml(state.homeCountry || 'Pays de résidence') + '</label>'
       + '<label class="checkbox"><input type="checkbox" data-f="reservation"' + (t.reservation ? ' checked' : '') + '> Réservation</label>'
@@ -521,6 +566,21 @@ function renderCalendar(schedule) {
       dayMap.set(dateKey(d), { seg, dayNum: diffDays(start, d) + 1 });
     }
   });
+
+  // Le jour de départ de la dernière ville (retour) lui appartient s'il n'est
+  // pas déjà couvert par un séjour.
+  if (totals.endDate) {
+    const endKey = dateKey(totals.endDate);
+    if (!dayMap.has(endKey)) {
+      let lastStay = null;
+      for (let j = schedule.segments.length - 1; j >= 0; j--) {
+        if (schedule.segments[j].type === 'stay') { lastStay = schedule.segments[j]; break; }
+      }
+      if (lastStay) {
+        dayMap.set(endKey, { seg: lastStay, dayNum: diffDays(start, totals.endDate) + 1, dep: true });
+      }
+    }
+  }
 
   const end = totals.endDate;
   const today = new Date();
@@ -559,7 +619,9 @@ function renderCalendar(schedule) {
       } else {
         cls = 'cal-stay';
         tint = ' style="background:' + colorFor(seg.cityIndex) + '22"';
-        lbl = seg.city.name + (seg.days > 1 ? ' (' + seg.days + ' j)' : '');
+        lbl = entry.dep
+          ? seg.city.name + ' (départ)'
+          : seg.city.name + (seg.days > 1 ? ' (' + seg.days + ' j)' : '');
       }
       html += '<div class="cal-day ' + cls + (key === todayKey ? ' cal-today' : '') + '"' + tint + '>'
         + '<span class="d">' + day + '</span>'
@@ -591,15 +653,26 @@ function renderTimeline(schedule) {
     return;
   }
 
-  const rows = schedule.segments.filter(seg => seg.start && seg.days > 0).map(seg => {
-    const d1 = diffDays(start, seg.start) + 1;
-    const d2 = d1 + seg.days - 1;
-    const when = '<div class="tl-when"><b>J' + d1 + (seg.days > 1 ? ' – J' + d2 : '') + '</b>'
-      + '<small>' + fmtDowShort(seg.start) + (seg.days > 1 ? ' → ' + fmtDowShort(seg.end) : '') + '</small></div>';
+  function rowFor(from, to, bar, what) {
+    const d1 = diffDays(start, from) + 1;
+    const d2 = diffDays(start, to) + 1;
+    const when = '<div class="tl-when"><b>J' + d1 + (d2 > d1 ? ' – J' + d2 : '') + '</b>'
+      + '<small>' + fmtDowShort(from) + (d2 > d1 ? ' → ' + fmtDowShort(to) : '') + '</small></div>';
+    return '<div class="tl-row">' + when
+      + '<div class="tl-bar" style="background:' + bar + '"></div>'
+      + '<div class="tl-what">' + what + '</div></div>';
+  }
 
-    let bar, what;
+  const rows = [];
+  let lastStayEnd = null;
+
+  schedule.segments.forEach(seg => {
+    let what, bar, from, to;
     if (seg.type === 'travel') {
-      const from = seg.cityIndex === 0
+      if (seg.days > 0) { from = seg.start; to = seg.end; }
+      else if (seg.arrival) { from = seg.arrival; to = seg.arrival; }
+      else return;
+      const origin = seg.cityIndex === 0
         ? (state.homeCity ? state.homeCity.name : 'Départ')
         : state.cities[seg.cityIndex - 1].name;
       bar = seg.mode === 'pass' ? '#2563eb' : '#d97706';
@@ -611,18 +684,27 @@ function renderTimeline(schedule) {
       if (seg.homeCountry && seg.mode === 'pass') {
         tags += '<span class="tag tag-home">' + escapeHtml(state.homeCountry) + '</span>';
       }
-      what = 'Trajet <strong>' + escapeHtml(from) + ' → ' + escapeHtml(seg.city.name) + '</strong>' + tags;
+      what = 'Trajet <strong>' + escapeHtml(origin) + ' → ' + escapeHtml(seg.city.name) + '</strong>' + tags;
     } else {
+      if (seg.days <= 0 || !seg.start) return;
+      from = seg.start; to = seg.end;
+      lastStayEnd = to;
       bar = colorFor(seg.cityIndex);
       let tags = '<span class="tag tag-days">' + seg.days + (seg.days > 1 ? ' jours' : ' jour') + '</span>';
       if (seg.budget > 0) tags += '<span class="tag tag-days">séjour ~' + money(seg.budget) + '</span>';
       what = '<strong>Visite · ' + escapeHtml(seg.city.name) + '</strong>' + tags;
     }
-
-    return '<div class="tl-row">' + when
-      + '<div class="tl-bar" style="background:' + bar + '"></div>'
-      + '<div class="tl-what">' + what + '</div></div>';
+    rows.push(rowFor(from, to, bar, what));
   });
+
+  // Départ de la dernière ville (jour du retour)
+  const end = schedule.totals.endDate;
+  const lastCity = state.cities[state.cities.length - 1];
+  if (end && lastCity && (!lastStayEnd || end > lastStayEnd)) {
+    rows.push(rowFor(end, end, '#475569',
+      '<strong>Départ de ' + escapeHtml(lastCity.name) + '</strong>'
+      + '<span class="tag tag-home">retour</span>'));
+  }
 
   el.innerHTML = '<div class="timeline">' + rows.join('') + '</div>';
 }
@@ -640,10 +722,12 @@ function renderSummary(schedule) {
     + escapeHtml(state.homeCity.name) + '</span>'
     + (state.cities.length ? '<span class="route-arrow">→</span>' : '')
     : '')
-    + state.cities.map((c, i) =>
-      '<span class="route-chip"><span class="route-dot" style="background:' + colorFor(i) + '">' + (base + i) + '</span>'
-      + escapeHtml(c.name) + ' · ' + (c.days || 0) + ' j</span>'
-    ).join('<span class="route-arrow">→</span>');
+    + state.cities.map((c, i) => {
+      const stay = schedule.segments[2 * i + 1];
+      const d = stay ? stay.days : (c.days || 0);
+      return '<span class="route-chip"><span class="route-dot" style="background:' + colorFor(i) + '">' + (base + i) + '</span>'
+        + escapeHtml(c.name) + ' · ' + d + ' j</span>';
+    }).join('<span class="route-arrow">→</span>');
 
   let tripText, datesText;
   if (start && totals.tripDays) {
@@ -686,6 +770,7 @@ function renderSummary(schedule) {
   if (totals.missingCoords) {
     warnings.push(totals.missingCoords + ' ville(s) sans position : la carte est incomplète (bouton « Placer sur la carte »).');
   }
+  totals.issues.forEach(msg => warnings.push(escapeHtml(msg)));
   if (!state.startDate) {
     warnings.unshift('Renseigne la date de départ pour activer le calendrier.');
   }
@@ -736,14 +821,15 @@ function renderDerived() {
   renderMap(schedule);
   // Met à jour uniquement les lignes de dates dans les cartes existantes
   $('#city-list').querySelectorAll('.city-card').forEach(card => {
+    if (!card.dataset.id) return;
     const i = cityIndexById(card.dataset.id);
     if (i < 0) return;
-    const travel = schedule.segments[2 * i];
     const stay = schedule.segments[2 * i + 1];
     let line = '';
-    if (travel && travel.start) {
-      line = 'Trajet : ' + fmtShort(travel.start) + (travel.days > 1 ? ' – ' + fmtShort(travel.end) : '');
-      if (stay && stay.days > 0) line += ' · Séjour : ' + fmtShort(stay.start) + ' – ' + fmtShort(stay.end);
+    if (stay && stay.start) {
+      const dep = addDays(stay.start, stay.days);
+      line = 'Arrivée : ' + fmtShort(stay.start) + ' · Départ : ' + fmtShort(dep)
+        + ' · ' + stay.days + (stay.days > 1 ? ' jours' : ' jour') + ' sur place';
     }
     if (stay && stay.budget > 0) line += ' · Séjour ~' + money(stay.budget);
     const el = card.querySelector('.city-dates');
@@ -835,6 +921,8 @@ $('#add-city').addEventListener('submit', async (e) => {
     country: geo ? geo.country : '',
     lat: geo ? geo.lat : null,
     lon: geo ? geo.lon : null,
+    arrival: null,
+    departure: null,
     days: Math.max(0, parseInt($('#new-days').value, 10) || 0),
     lodging: Number($('#new-lodging').value) || 0,
     food: Number($('#new-food').value) || 0,
@@ -871,12 +959,10 @@ $('#city-list').addEventListener('input', e => {
   if (!city) return;
   const f = e.target.dataset.f;
   if (!f) return;
-  if (f === 'days') city.days = Math.max(0, parseInt(e.target.value, 10) || 0);
   if (f === 'lodging') city.lodging = Number(e.target.value) || 0;
   if (f === 'food') city.food = Number(e.target.value) || 0;
   if (f === 'price') city.travelTo.price = Number(e.target.value) || 0;
   if (f === 'resPrice') city.travelTo.resPrice = Number(e.target.value) || 0;
-  if (f === 'travelDays') city.travelTo.travelDays = Math.max(1, parseInt(e.target.value, 10) || 1);
   renderDerived();
 });
 
@@ -886,7 +972,13 @@ $('#city-list').addEventListener('change', e => {
   const city = state.cities.find(c => c.id === card.dataset.id);
   if (!city) return;
   const f = e.target.dataset.f;
-  if (f === 'mode') {
+  if (f === 'arrival') {
+    city.arrival = e.target.value || null;
+    renderAll();
+  } else if (f === 'departure') {
+    city.departure = e.target.value || null;
+    renderAll();
+  } else if (f === 'mode') {
     city.travelTo.mode = e.target.value;
     if (city.travelTo.mode !== 'off') city.travelTo.price = 0;
     card.classList.toggle('card-off', city.travelTo.mode === 'off');
@@ -894,12 +986,8 @@ $('#city-list').addEventListener('change', e => {
     renderDerived();
   } else if (f === 'night') {
     city.travelTo.night = e.target.checked;
-    if (e.target.checked) {
-      city.travelTo.travelDays = 1;
-      const td = card.querySelector('[data-f="travelDays"]');
-      if (td) td.value = 1;
-    }
-    renderDerived();
+    if (e.target.checked) city.travelTo.travelDays = 1;
+    renderAll();
   } else if (f === 'homeCountry') {
     city.travelTo.homeCountry = e.target.checked;
     renderDerived();
